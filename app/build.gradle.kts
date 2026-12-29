@@ -16,8 +16,8 @@ android {
         applicationId = "com.lonelyfit.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 62
-        versionName = "1.0.61"
+        versionCode = 63
+        versionName = "1.0.62"
     }
 
     buildFeatures {
@@ -45,11 +45,9 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
 
-    // Exercise animations: animated GIF support and paired CC0 WebP frames.
+    // GIFs oficiais e quadros WebP locais de contingência, todos empacotados no app.
     implementation("io.coil-kt.coil3:coil-compose:3.3.0")
-    implementation("io.coil-kt.coil3:coil-network-okhttp:3.3.0")
     implementation("io.coil-kt.coil3:coil-gif:3.3.0")
-    implementation("io.coil-kt.coil3:coil-svg:3.3.0")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
