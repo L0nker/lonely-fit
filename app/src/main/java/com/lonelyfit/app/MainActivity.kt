@@ -1,5 +1,12 @@
 package com.lonelyfit.app
 
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.widget.Toast
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalView
+import com.lonelyfit.app.data.SessionDraft
+import com.lonelyfit.app.data.SessionSetDraft
 import android.os.Bundle
 import android.net.Uri
 import java.io.File
@@ -181,7 +188,8 @@ class MainActivity : ComponentActivity() {
                     onThemeChange = { enabled ->
                         isDarkTheme = enabled
                         repository.saveDarkTheme(enabled)
-                    }
+                    },
+                    onDataRestored = { recreate() }
                 )
             }
         }
@@ -198,7 +206,8 @@ private data class SetInput(val weight: String, val reps: String, val done: Bool
 private fun LonelyFitApp(
     repository: FitRepository,
     isDarkTheme: Boolean,
-    onThemeChange: (Boolean) -> Unit
+    onThemeChange: (Boolean) -> Unit,
+    onDataRestored: () -> Unit
 ) {
     var tab by remember { mutableStateOf(AppTab.HOME) }
     var fitnessProfile by remember { mutableStateOf(repository.loadFitnessProfile()) }
@@ -249,6 +258,7 @@ private fun LonelyFitApp(
         }
     }
     var sequenceNotice by remember { mutableStateOf<String?>(null) }
+    var sessionDraft by remember { mutableStateOf(repository.loadSessionDraft(customPlans + WorkoutCatalog.builtInPlans)) }
     // Exercise exclusions apply only to the selected session of the day. The
     // scheduled workout remains unchanged and the choice survives detail/session navigation.
     var skippedExercisesTodayByPlan by remember { mutableStateOf<Map<String, Set<String>>>(emptyMap()) }
@@ -263,13 +273,41 @@ private fun LonelyFitApp(
         route = "detail"
     }
 
+    LaunchedEffect(Unit) {
+        // The app was closed in the middle of a workout: go back to it.
+        val draft = sessionDraft
+        if (draft != null && route == "main" &&
+            draft.rows.any { row -> row.any { it.done } }
+        ) {
+            val base = (customPlans + WorkoutCatalog.builtInPlans).firstOrNull { it.id == draft.plan.id }
+            val swapped = base?.exercises.orEmpty().zip(draft.plan.exercises)
+                .filter { (original, used) -> original.name != used.name }
+                .associate { (original, used) -> original.name to used }
+            if (swapped.isNotEmpty()) {
+                exerciseSubstitutionsTodayByPlan = exerciseSubstitutionsTodayByPlan + (draft.plan.id to swapped)
+            }
+            selectedPlan = draft.plan
+            sessionStart = draft.startedAt
+            route = "session"
+        }
+    }
+
     fun startPlan(plan: WorkoutPlan) {
         val alternatives = exerciseSubstitutionsTodayByPlan[plan.id].orEmpty()
         selectedPlan = if (alternatives.isEmpty()) plan else plan.copy(
             exercises = plan.exercises.map { original -> alternatives[original.name] ?: original }
         )
         sequenceNotice = null
-        sessionStart = System.currentTimeMillis()
+        val draft = sessionDraft?.takeIf { saved ->
+            saved.plan.id == plan.id &&
+                saved.plan.exercises.map { it.name } == selectedPlan?.exercises?.map { it.name } &&
+                System.currentTimeMillis() - saved.startedAt <= SessionDraft.MAX_AGE_MILLIS
+        }
+        if (draft == null) {
+            repository.clearSessionDraft()
+            sessionDraft = null
+        }
+        sessionStart = draft?.startedAt ?: System.currentTimeMillis()
         route = "session"
     }
 
@@ -342,8 +380,10 @@ private fun LonelyFitApp(
     }
 
     BackHandler(enabled = route != "main" && (route != "onboarding" || fitnessProfile != null)) {
-        when (route) {
+        val leaving = route
+        when (leaving) {
             "session" -> {
+                sequenceNotice = "Seu progresso ficou guardado. Toque em Começar treino para continuar."
                 selectedPlan = selectedPlan?.let { active -> customPlans.firstOrNull { it.id == active.id } ?: active }
                 route = "detail"
             }
@@ -361,7 +401,7 @@ private fun LonelyFitApp(
             "detail", "onboarding" -> route = "main"
             else -> route = "main"
         }
-        if (route == "main" && fitnessProfile != null) repository.snoozePlanReview(7)
+        if (leaving == "onboarding" && fitnessProfile != null) repository.snoozePlanReview(7)
     }
 
     Scaffold(
@@ -435,6 +475,14 @@ private fun LonelyFitApp(
                         trainingPlace = fitnessProfile?.trainingPlace ?: "Academia",
                         restrictions = fitnessProfile?.restrictions.orEmpty(),
                         onBack = { sequenceNotice = null; route = "main" },
+                        onDelete = if (plan.isCustom && !plan.isPersonalized && customPlans.any { it.id == plan.id }) {
+                            {
+                                customPlans = repository.deleteCustomPlan(customPlans, plan.id)
+                                selectedPlan = null
+                                route = "main"
+                                tab = AppTab.WORKOUTS
+                            }
+                        } else null,
                         onStart = { startPlan(plan) },
                         skippedExerciseNamesToday = skippedExercisesTodayByPlan[plan.id].orEmpty(),
                         todayExerciseSubstitutions = exerciseSubstitutionsTodayByPlan[plan.id].orEmpty(),
@@ -466,9 +514,21 @@ private fun LonelyFitApp(
                         startAt = sessionStart,
                         historyLogs = logs,
                         initiallySkippedExerciseNames = skippedExercisesTodayByPlan[plan.id].orEmpty(),
+                        initialDraft = sessionDraft?.takeIf { it.plan.id == plan.id && it.startedAt == sessionStart },
+                        onDraftChange = { draft ->
+                            sessionDraft = draft
+                            repository.saveSessionDraft(draft)
+                        },
+                        onDiscard = {
+                            repository.clearSessionDraft()
+                            sessionDraft = null
+                            selectedPlan = customPlans.firstOrNull { it.id == plan.id } ?: plan
+                            route = "detail"
+                        },
                         loadSavedSetWeight = { exercise, setIndex -> repository.loadExerciseSetWeightInput(exercise, setIndex) },
                         onSaveSetWeight = { exercise, setIndex, value -> repository.saveExerciseSetWeightInput(exercise, setIndex, value) },
                         onBack = {
+                            sequenceNotice = "Seu progresso ficou guardado. Toque em Começar treino para continuar."
                             selectedPlan = customPlans.firstOrNull { it.id == plan.id } ?: plan
                             route = "detail"
                         },
@@ -476,19 +536,26 @@ private fun LonelyFitApp(
                             skippedExercisesTodayByPlan = skippedExercisesTodayByPlan - plan.id
                             exerciseSubstitutionsTodayByPlan = exerciseSubstitutionsTodayByPlan - plan.id
                             repository.saveLog(log)
+                            repository.clearSessionDraft()
+                            sessionDraft = null
                             logs = repository.loadLogs()
                             val routine = WorkoutSequence.ordered(customPlans)
-                            val pendingPlan = routine.firstOrNull { it.id == nextRoutinePlanId } ?: routine.firstOrNull()
+                            val inRoutine = routine.any { it.id == plan.id }
+                            val pendingPlan = routine.firstOrNull { it.id == plan.id }
+                                ?: routine.firstOrNull { it.id == nextRoutinePlanId } ?: routine.firstOrNull()
                             val finishedPosition = pendingPlan?.let { routine.indexOfFirst { candidate -> candidate.id == it.id } } ?: -1
                             val finishedFullCycle = routine.isNotEmpty() && finishedPosition == routine.lastIndex
-                            val canRotate = finishedFullCycle &&
+                            val canRotate = inRoutine && finishedFullCycle &&
                                 fitnessProfile?.daysPerWeek in 2..6 &&
                                 routine.none { it.isModified }
 
                             if (canRotate) {
                                 val currentProfile = requireNotNull(fitnessProfile)
                                 val nextProfile = currentProfile.copy(rotationWeek = currentProfile.rotationWeek + 1)
-                                val nextPlans = SmartWorkoutGenerator.generate(nextProfile, System.currentTimeMillis(), logs)
+                                val nextPlans = SmartWorkoutGenerator.alignAfter(
+                                    plan,
+                                    SmartWorkoutGenerator.generate(nextProfile, System.currentTimeMillis(), logs)
+                                )
                                 if (nextPlans.size == nextProfile.daysPerWeek.coerceIn(2, 6)) {
                                     repository.saveFitnessProfile(nextProfile)
                                     fitnessProfile = nextProfile
@@ -508,7 +575,7 @@ private fun LonelyFitApp(
                                     tab = AppTab.HOME
                                 }
                             } else {
-                                val nextPlan = pendingPlan?.let { WorkoutSequence.nextAfter(it, customPlans) }
+                                val nextPlan = pendingPlan?.takeIf { inRoutine }?.let { WorkoutSequence.nextAfter(it, customPlans) }
                                 if (nextPlan != null) {
                                     nextRoutinePlanId = nextPlan.id
                                     repository.saveNextRoutinePlanId(nextPlan.id)
@@ -641,7 +708,20 @@ private fun LonelyFitApp(
                             profileName = it
                             repository.saveProfileName(it)
                         },
-                        onClearHistory = { showClearHistory = true }
+                        onClearHistory = { showClearHistory = true },
+                        onExportBackup = { uri ->
+                            val saved = runCatching {
+                                appContentResolver.openOutputStream(uri, "wt")!!.use { it.write(repository.exportBackup().toByteArray()) }
+                            }.isSuccess
+                            Toast.makeText(appContext, if (saved) "Backup salvo." else "Não foi possível salvar o backup.", Toast.LENGTH_LONG).show()
+                        },
+                        onImportBackup = { uri ->
+                            val restored = runCatching {
+                                appContentResolver.openInputStream(uri)!!.use { repository.importBackup(it.readBytes().decodeToString()) }
+                            }.getOrDefault(false)
+                            Toast.makeText(appContext, if (restored) "Dados restaurados." else "Arquivo de backup inválido.", Toast.LENGTH_LONG).show()
+                            if (restored) onDataRestored()
+                        }
                     )
                 }
             }
@@ -889,7 +969,7 @@ private fun HomeScreen(
             }
             Spacer(Modifier.height(18.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                MetricCard("TREINOS NA SEMANA", weeklyCount.toString(), "meta sugerida: 3", Icons.Default.LocalFireDepartment, Modifier.weight(1f))
+                MetricCard("TREINOS NA SEMANA", weeklyCount.toString(), "meta: ${fitnessProfile?.daysPerWeek ?: 3} por semana", Icons.Default.LocalFireDepartment, Modifier.weight(1f))
                 MetricCard("TEMPO TREINADO", formatMinutes(totalMinutes), "tempo acumulado", Icons.Default.Timer, Modifier.weight(1f))
             }
             Spacer(Modifier.height(24.dp))
@@ -1464,6 +1544,7 @@ private fun PlanDetailScreen(
     trainingPlace: String,
     restrictions: List<String>,
     onBack: () -> Unit,
+    onDelete: (() -> Unit)? = null,
     onStart: () -> Unit,
     skippedExerciseNamesToday: Set<String>,
     todayExerciseSubstitutions: Map<String, ExerciseSpec>,
@@ -1475,6 +1556,10 @@ private fun PlanDetailScreen(
 ) {
     var swapDialogIndex by remember(plan.id) { mutableStateOf<Int?>(null) }
     var showRegenerateDayConfirmation by remember(plan.id) { mutableStateOf(false) }
+    var showDeleteConfirmation by remember(plan.id) { mutableStateOf(false) }
+    val restrictedNames = plan.exercises
+        .filterNot { PersonalizedWorkoutGenerator.allowedByRestrictions(it, restrictions) }
+        .map { it.name }
     val remainingExercisesToday = plan.exercises.count { it.name !in skippedExerciseNamesToday }
 
     Column(Modifier.fillMaxSize()) {
@@ -1538,6 +1623,18 @@ private fun PlanDetailScreen(
                         InfoPill("${plan.exercises.size} exercícios", Icons.Default.FitnessCenter)
                         InfoPill(plan.days, Icons.Default.CalendarMonth)
                     }
+                }
+            }
+            if (restrictedNames.isNotEmpty()) {
+                Text(
+                    "Atenção: ${restrictedNames.joinToString(", ")} não combina com as restrições do seu perfil. Use Exercício similar ou Pular.",
+                    color = fitPalette().red, fontSize = 11.sp, lineHeight = 16.sp,
+                    modifier = Modifier.padding(top = 12.dp)
+                )
+            }
+            if (onDelete != null) {
+                TextButton(onClick = { showDeleteConfirmation = true }) {
+                    Text("Excluir esta ficha", color = fitPalette().red, fontSize = 11.sp)
                 }
             }
             Spacer(Modifier.height(16.dp))
@@ -1611,6 +1708,19 @@ private fun PlanDetailScreen(
                 }
             }
         }
+    }
+
+    if (showDeleteConfirmation && onDelete != null) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirmation = false },
+            containerColor = fitPalette().panel,
+            title = { Text("Excluir ficha?", color = fitPalette().text, fontWeight = FontWeight.Bold) },
+            text = { Text("${plan.name} será removida. O histórico de treinos é mantido.", color = fitPalette().muted) },
+            confirmButton = {
+                TextButton(onClick = { showDeleteConfirmation = false; onDelete() }) { Text("Excluir", color = fitPalette().red) }
+            },
+            dismissButton = { TextButton(onClick = { showDeleteConfirmation = false }) { Text("Cancelar", color = fitPalette().text) } }
+        )
     }
 
     if (showRegenerateDayConfirmation) {
@@ -1855,6 +1965,9 @@ private fun SessionScreen(
     startAt: Long,
     historyLogs: List<WorkoutLog>,
     initiallySkippedExerciseNames: Set<String> = emptySet(),
+    initialDraft: SessionDraft? = null,
+    onDraftChange: (SessionDraft) -> Unit,
+    onDiscard: () -> Unit,
     loadSavedSetWeight: (ExerciseSpec, Int) -> String?,
     onSaveSetWeight: (ExerciseSpec, Int, String) -> Unit,
     onBack: () -> Unit,
@@ -1864,7 +1977,8 @@ private fun SessionScreen(
         plan.exercises.map { exercise -> LoadProgressionAdvisor.recommendationFor(exercise, historyLogs) }
     }
     var sets by remember(plan.id, startAt) {
-        mutableStateOf(plan.exercises.map { exercise ->
+        mutableStateOf(initialDraft?.rows?.map { row -> row.map { SetInput(it.weight, it.reps, it.done) } }
+            ?: plan.exercises.map { exercise ->
             List(exercise.sets) { setIndex ->
                 // Priority: the value typed for this exact exercise/set, then the
                 // matching set from workout history (including unfinished sets).
@@ -1880,11 +1994,22 @@ private fun SessionScreen(
         })
     }
     var remainingSeconds by remember { mutableIntStateOf(0) }
-    var timerRunning by remember { mutableStateOf(false) }
+    // Wall-clock deadline, so the rest timer stays correct after the app goes to the background.
+    var restEndsAt by remember { mutableStateOf(0L) }
+    val sessionContext = LocalContext.current
+    val sessionView = LocalView.current
+    DisposableEffect(sessionView) {
+        sessionView.keepScreenOn = true
+        onDispose { sessionView.keepScreenOn = false }
+    }
+    fun startRest(seconds: Int) {
+        remainingSeconds = seconds
+        restEndsAt = if (seconds > 0) System.currentTimeMillis() + seconds * 1000L else 0L
+    }
     var showFinishDialog by remember { mutableStateOf(false) }
     var skippedExerciseIndices by remember(plan.id, startAt) {
         mutableStateOf(
-            WorkoutSkipPolicy.indicesForSkippedExerciseNames(
+            initialDraft?.skipped.orEmpty() + WorkoutSkipPolicy.indicesForSkippedExerciseNames(
                 exerciseNames = plan.exercises.map { it.name },
                 skippedExerciseNames = initiallySkippedExerciseNames
             )
@@ -1901,13 +2026,27 @@ private fun SessionScreen(
         skippedExerciseIndices = skippedExerciseIndices
     )
 
-    LaunchedEffect(timerRunning, remainingSeconds) {
-        if (timerRunning && remainingSeconds > 0) {
-            delay(1000)
-            remainingSeconds -= 1
-        } else if (remainingSeconds == 0) {
-            timerRunning = false
+    LaunchedEffect(restEndsAt) {
+        if (restEndsAt == 0L) return@LaunchedEffect
+        while (true) {
+            val left = ((restEndsAt - System.currentTimeMillis() + 999L) / 1000L).toInt().coerceAtLeast(0)
+            remainingSeconds = left
+            if (left == 0) break
+            delay(250)
         }
+        restEndsAt = 0L
+        sessionContext.getSystemService(Vibrator::class.java)
+            ?.vibrate(VibrationEffect.createOneShot(500L, VibrationEffect.DEFAULT_AMPLITUDE))
+    }
+
+    LaunchedEffect(sets, skippedExerciseIndices) {
+        onDraftChange(
+            SessionDraft(
+                plan, startAt,
+                sets.map { row -> row.map { SessionSetDraft(it.weight, it.reps, it.done) } },
+                skippedExerciseIndices
+            )
+        )
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -1940,9 +2079,9 @@ private fun SessionScreen(
                         Text(formatTimer(remainingSeconds), color = fitPalette().accent, fontSize = 19.sp, fontWeight = FontWeight.Bold)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 9.dp)) {
-                        OutlinedButton(onClick = { remainingSeconds = (remainingSeconds + 30).coerceAtMost(600); timerRunning = true }, contentPadding = PaddingValues(horizontal = 11.dp, vertical = 5.dp)) { Text("+30s", color = fitPalette().text, fontSize = 11.sp) }
-                        OutlinedButton(onClick = { remainingSeconds = 60; timerRunning = true }, contentPadding = PaddingValues(horizontal = 11.dp, vertical = 5.dp)) { Text("1 min", color = fitPalette().text, fontSize = 11.sp) }
-                        OutlinedButton(onClick = { remainingSeconds = 0; timerRunning = false }, contentPadding = PaddingValues(horizontal = 11.dp, vertical = 5.dp)) { Text("Zerar", color = fitPalette().text, fontSize = 11.sp) }
+                        OutlinedButton(onClick = { startRest((remainingSeconds + 30).coerceAtMost(600)) }, contentPadding = PaddingValues(horizontal = 11.dp, vertical = 5.dp)) { Text("+30s", color = fitPalette().text, fontSize = 11.sp) }
+                        OutlinedButton(onClick = { startRest(60) }, contentPadding = PaddingValues(horizontal = 11.dp, vertical = 5.dp)) { Text("1 min", color = fitPalette().text, fontSize = 11.sp) }
+                        OutlinedButton(onClick = { startRest(0) }, contentPadding = PaddingValues(horizontal = 11.dp, vertical = 5.dp)) { Text("Zerar", color = fitPalette().text, fontSize = 11.sp) }
                     }
                 }
             }
@@ -2047,8 +2186,7 @@ private fun SessionScreen(
                                             val checked = !set.done
                                             sets = sets.mapIndexed { i, row -> if (i == exerciseIndex) row.mapIndexed { j, old -> if (j == setIndex) old.copy(done = checked) else old } else row }
                                             if (checked) {
-                                                remainingSeconds = exercise.restSeconds
-                                                timerRunning = exercise.restSeconds > 0
+                                                startRest(exercise.restSeconds)
                                             }
                                         },
                                     contentAlignment = Alignment.Center
@@ -2073,18 +2211,19 @@ private fun SessionScreen(
             if (totalCount > 0) {
                 Button(
                     onClick = { showFinishDialog = true },
+                    enabled = completedCount > 0,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp).height(52.dp),
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = fitPalette().accent, contentColor = fitPalette().accentContent)
                 ) {
                     Icon(Icons.Default.CheckCircle, contentDescription = null)
                     Spacer(Modifier.width(7.dp))
-                    Text("Concluir treino", fontWeight = FontWeight.Bold)
+                    Text(if (completedCount > 0) "Concluir treino" else "Marque uma série para concluir", fontWeight = FontWeight.Bold)
                 }
             } else {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text("Todos os exercícios foram pulados. Esta sessão não será registrada como treino concluído.", color = fitPalette().muted, fontSize = 10.sp, lineHeight = 14.sp)
-                    OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth().padding(top = 7.dp).height(46.dp)) {
+                    OutlinedButton(onClick = onDiscard, modifier = Modifier.fillMaxWidth().padding(top = 7.dp).height(46.dp)) {
                         Text("Sair sem registrar", color = fitPalette().text, fontWeight = FontWeight.Bold)
                     }
                 }
@@ -2104,8 +2243,7 @@ private fun SessionScreen(
                 TextButton(onClick = {
                     skippedExerciseIndices = skippedExerciseIndices + pendingSkipIndex
                     exerciseToSkip = null
-                    remainingSeconds = 0
-                    timerRunning = false
+                    startRest(0)
                 }) { Text("Pular exercício", color = fitPalette().red, fontWeight = FontWeight.Bold) }
             },
             dismissButton = { TextButton(onClick = { exerciseToSkip = null }) { Text("Voltar", color = fitPalette().text) } }
@@ -2212,7 +2350,11 @@ private fun CreateWorkoutScreen(
         Surface(color = fitPalette().background) {
             Button(
                 onClick = {
-                    val chosen = WorkoutCatalog.exerciseBank.filter { it.name in selected }
+                    // Keep the prescription and order of exercises that were already in the sheet.
+                    val kept = initialPlan?.exercises.orEmpty().filter { preselectExisting && it.name in selected }
+                    val chosen = kept + WorkoutCatalog.exerciseBank.filter { exercise ->
+                        exercise.name in selected && kept.none { it.name == exercise.name }
+                    }
                     if (name.isNotBlank() && chosen.isNotEmpty()) {
                         val minutes = duration.toIntOrNull()?.coerceIn(45, 240) ?: 45
                         val saved = if (initialPlan != null) {
@@ -2548,8 +2690,29 @@ private fun ProfileScreen(
     onThemeChange: (Boolean) -> Unit,
     onEditPlan: () -> Unit,
     onNameSave: (String) -> Unit,
-    onClearHistory: () -> Unit
+    onClearHistory: () -> Unit,
+    onExportBackup: (Uri) -> Unit,
+    onImportBackup: (Uri) -> Unit
 ) {
+    val exportPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        uri?.let(onExportBackup)
+    }
+    val importPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let(onImportBackup)
+    }
+    var confirmImport by remember { mutableStateOf(false) }
+    if (confirmImport) {
+        AlertDialog(
+            onDismissRequest = { confirmImport = false },
+            containerColor = fitPalette().panel,
+            title = { Text("Restaurar backup?", color = fitPalette().text, fontWeight = FontWeight.Bold) },
+            text = { Text("Os dados atuais deste aparelho serão substituídos pelos do arquivo.", color = fitPalette().muted) },
+            confirmButton = {
+                TextButton(onClick = { confirmImport = false; importPicker.launch(arrayOf("*/*")) }) { Text("Escolher arquivo", color = fitPalette().accent) }
+            },
+            dismissButton = { TextButton(onClick = { confirmImport = false }) { Text("Cancelar", color = fitPalette().text) } }
+        )
+    }
     var editName by remember(name) { mutableStateOf(name) }
     var editing by remember { mutableStateOf(false) }
     var showPhotoOptions by remember { mutableStateOf(false) }
@@ -2632,6 +2795,15 @@ private fun ProfileScreen(
                 Text("Privacidade", color = fitPalette().text, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 Text("Nome, preferências, fichas e histórico ficam armazenados neste aparelho. As 75 demonstrações oficiais estão incluídas no aplicativo e funcionam offline, sem downloads ou consultas a catálogos externos.", color = fitPalette().muted, fontSize = 11.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 5.dp))
                 HorizontalDivider(color = fitPalette().line, modifier = Modifier.padding(vertical = 12.dp))
+                Text("Backup", color = fitPalette().text, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Text("Salve fichas, histórico, pesos e preferências em um arquivo. A foto de perfil não entra.", color = fitPalette().muted, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+                OutlinedButton(onClick = { exportPicker.launch("lonelyfit-backup.json") }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp), shape = RoundedCornerShape(10.dp)) {
+                    Text("Exportar dados", color = fitPalette().accent, fontSize = 12.sp)
+                }
+                OutlinedButton(onClick = { confirmImport = true }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp)) {
+                    Text("Restaurar backup", color = fitPalette().accent, fontSize = 12.sp)
+                }
+                HorizontalDivider(color = fitPalette().line, modifier = Modifier.padding(vertical = 12.dp))
                 Text("Apagar histórico", color = fitPalette().red, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 Text("Remove sessões concluídas, sem apagar suas fichas personalizadas.", color = fitPalette().muted, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
                 OutlinedButton(onClick = onClearHistory, modifier = Modifier.fillMaxWidth().padding(top = 10.dp), shape = RoundedCornerShape(10.dp)) {
@@ -2642,7 +2814,7 @@ private fun ProfileScreen(
             }
         }
         Spacer(Modifier.height(18.dp))
-        Text("LONELY FIT  ·  VERSÃO 1.0.37", color = fitPalette().muted, fontSize = 9.sp, letterSpacing = 1.2.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
+        Text("LONELY FIT  ·  VERSÃO ${BuildConfig.VERSION_NAME}", color = fitPalette().muted, fontSize = 9.sp, letterSpacing = 1.2.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
         Spacer(Modifier.height(20.dp))
     }
     if (showPhotoOptions) {

@@ -525,6 +525,19 @@ object SmartWorkoutGenerator {
         return generate(profile.copy(planRevision = profile.planRevision + 1), cycleId, history).getOrNull(dayIndex)
     }
 
+    /**
+     * The weekly sequence is circular, so it can start at any session. When a new week replaces the
+     * old one, start at the session that least overlaps the workout the athlete has just finished.
+     */
+    fun alignAfter(previous: WorkoutPlan, next: List<WorkoutPlan>): List<WorkoutPlan> {
+        if (next.size < 2) return next
+        val start = next.indices.minByOrNull {
+            WorkoutMuscleGroups.recoveryOverlap(previous.exercises, next[it].exercises).size
+        } ?: 0
+        val ids = next.map { it.id }
+        return (next.drop(start) + next.take(start)).mapIndexed { index, plan -> plan.copy(id = ids[index]) }
+    }
+
     /** Exposed to regression tests and diagnostics. */
     fun hasSafeRecoveryBetween(plans: List<WorkoutPlan>): Boolean {
         if (plans.size < 2) return true

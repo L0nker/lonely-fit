@@ -390,10 +390,11 @@ class FitRepository(context: Context) {
     }
 
     fun saveLog(log: WorkoutLog) {
+        preserveUnreadableHistory()
         val logs = loadLogs().toMutableList()
         logs.add(0, log)
         val array = JSONArray()
-        logs.take(250).forEach { item ->
+        logs.take(3000).forEach { item ->
             val exerciseArray = JSONArray()
             item.exercises.forEach { ex ->
                 val setArray = JSONArray()
@@ -456,6 +457,114 @@ class FitRepository(context: Context) {
         }
         preferences.edit().putString("monthly_weight_entries", array.toString()).apply()
     }
+
+    /** Keeps a copy of a history that cannot be parsed, so saving a new log never destroys it. */
+    private fun preserveUnreadableHistory() {
+        val raw = preferences.getString("workout_logs", null) ?: return
+        if (runCatching { JSONArray(raw) }.isFailure) {
+            preferences.edit().putString("workout_logs_unreadable", raw).apply()
+        }
+    }
+
+    /** An unfinished workout, kept so leaving the screen or closing the app does not lose it. */
+    fun saveSessionDraft(draft: SessionDraft) {
+        val exercises = JSONArray()
+        draft.plan.exercises.forEach { ex ->
+            exercises.put(JSONObject().apply {
+                put("name", ex.name); put("sets", ex.sets); put("reps", ex.reps)
+                put("rest", ex.restSeconds); put("tip", ex.tip)
+            })
+        }
+        val rows = JSONArray()
+        draft.rows.forEach { row ->
+            rows.put(JSONArray().apply {
+                row.forEach { put(JSONObject().apply { put("w", it.weight); put("r", it.reps); put("d", it.done) }) }
+            })
+        }
+        val item = JSONObject().apply {
+            put("planId", draft.plan.id); put("planName", draft.plan.name)
+            put("startedAt", draft.startedAt); put("exercises", exercises); put("rows", rows)
+            put("skipped", JSONArray().apply { draft.skipped.forEach { put(it) } })
+        }
+        preferences.edit().putString("session_draft", item.toString()).apply()
+    }
+
+    fun loadSessionDraft(plans: List<WorkoutPlan>, now: Long = System.currentTimeMillis()): SessionDraft? {
+        val raw = preferences.getString("session_draft", null) ?: return null
+        return runCatching {
+            val item = JSONObject(raw)
+            val startedAt = item.getLong("startedAt")
+            if (now - startedAt > SessionDraft.MAX_AGE_MILLIS) return@runCatching null
+            val plan = plans.firstOrNull { it.id == item.getString("planId") } ?: return@runCatching null
+            val exercisesJson = item.getJSONArray("exercises")
+            val exercises = List(exercisesJson.length()) { index ->
+                val ex = exercisesJson.getJSONObject(index)
+                val canonical = WorkoutCatalog.exerciseBank.first { it.name == ex.getString("name") }
+                canonical.copy(
+                    sets = ex.getInt("sets"), reps = ex.getString("reps"),
+                    restSeconds = ex.getInt("rest"), tip = ex.getString("tip")
+                )
+            }
+            val rowsJson = item.getJSONArray("rows")
+            val rows = List(rowsJson.length()) { index ->
+                val row = rowsJson.getJSONArray(index)
+                List(row.length()) { set ->
+                    val value = row.getJSONObject(set)
+                    SessionSetDraft(value.getString("w"), value.getString("r"), value.getBoolean("d"))
+                }
+            }
+            if (rows.size != exercises.size) return@runCatching null
+            val skippedJson = item.getJSONArray("skipped")
+            val skipped = List(skippedJson.length()) { skippedJson.getInt(it) }.toSet()
+            SessionDraft(plan.copy(name = item.getString("planName"), exercises = exercises), startedAt, rows, skipped)
+        }.getOrNull()
+    }
+
+    fun clearSessionDraft() {
+        preferences.edit().remove("session_draft").apply()
+    }
+
+    /** Everything stored in preferences, with types, so it can be restored after a reinstall. */
+    fun exportBackup(): String {
+        val values = JSONObject()
+        preferences.all.forEach { (key, value) ->
+            val type = when (value) {
+                is String -> "s"
+                is Boolean -> "b"
+                is Int -> "i"
+                is Long -> "l"
+                is Float -> "f"
+                else -> null
+            }
+            if (type != null) values.put(key, JSONObject().apply { put("t", type); put("v", value) })
+        }
+        return JSONObject().apply {
+            put("app", "lonelyfit"); put("format", 1); put("values", values)
+        }.toString()
+    }
+
+    /** Replaces the local data with a backup. Returns false, changing nothing, for an invalid file. */
+    fun importBackup(raw: String): Boolean = runCatching {
+        val root = JSONObject(raw)
+        require(root.getString("app") == "lonelyfit" && root.getInt("format") == 1)
+        val values = root.getJSONObject("values")
+        val editor = preferences.edit().clear()
+        values.keys().forEach { key ->
+            val item = values.getJSONObject(key)
+            when (item.getString("t")) {
+                "s" -> editor.putString(key, item.getString("v"))
+                "b" -> editor.putBoolean(key, item.getBoolean("v"))
+                "i" -> editor.putInt(key, item.getInt("v"))
+                "l" -> editor.putLong(key, item.getLong("v"))
+                "f" -> editor.putFloat(key, item.getDouble("v").toFloat())
+                else -> error("Tipo desconhecido no backup")
+            }
+        }
+        editor.commit()
+    }.getOrDefault(false)
+
+    fun deleteCustomPlan(plans: List<WorkoutPlan>, id: String): List<WorkoutPlan> =
+        plans.filterNot { it.id == id && !it.isPersonalized }.also(::saveCustomPlans)
 
     fun clearHistory() {
         preferences.edit().remove("workout_logs").apply()

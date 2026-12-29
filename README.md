@@ -6,7 +6,7 @@ Aplicativo Android nativo para planejar, executar e acompanhar treinos. A interf
 
 | Campo | Valor |
 |---|---|
-| Versão | **1.0.63** |
+| Versão | **1.0.64** |
 | `versionCode` | `63` |
 | `applicationId` | `com.lonelyfit.app` |
 | Linguagem | Kotlin |
@@ -200,7 +200,7 @@ Na primeira compilação, o Gradle precisa acessar os repositórios de dependên
 ### Abrir no Android Studio
 
 1. Extraia o pacote do projeto.
-2. Abra a pasta raiz `LonelyFit-Android-v1.0.63` no Android Studio.
+2. Abra a pasta raiz `LonelyFit-Android-v1.0.64` no Android Studio.
 3. Configure o Android SDK pelo **SDK Manager**.
 4. No Windows, execute `configure-sdk.ps1` na raiz para gravar o caminho do SDK em `local.properties`.
 5. Aguarde a sincronização Gradle e execute os testes antes de gerar o APK.

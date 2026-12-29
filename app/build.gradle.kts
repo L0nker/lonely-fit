@@ -16,8 +16,26 @@ android {
         applicationId = "com.lonelyfit.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 64
-        versionName = "1.0.63"
+        versionCode = 65
+        versionName = "1.0.64"
+    }
+
+    // A fixed key lets a new APK update the installed app. It comes from the environment
+    // (GitHub secrets in CI) and is never stored in the repository.
+    val keystorePath = System.getenv("LONELYFIT_KEYSTORE")?.takeIf { it.isNotBlank() }
+    if (keystorePath != null) {
+        signingConfigs {
+            create("fixed") {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("LONELYFIT_KEYSTORE_PASSWORD")
+                keyAlias = "lonelyfit"
+                keyPassword = System.getenv("LONELYFIT_KEYSTORE_PASSWORD")
+            }
+        }
+        buildTypes {
+            getByName("debug") { signingConfig = signingConfigs.getByName("fixed") }
+            getByName("release") { signingConfig = signingConfigs.getByName("fixed") }
+        }
     }
 
     buildFeatures {

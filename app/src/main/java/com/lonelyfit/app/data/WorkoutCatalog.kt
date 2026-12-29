@@ -229,19 +229,13 @@ object WorkoutCatalog {
     private fun isAvailableAtPlace(exercise: ExerciseSpec, trainingPlace: String): Boolean {
         if (trainingPlace == "Academia") return true
         val equipment = exercise.equipment.lowercase()
+        if ("halter" in equipment && "peso corporal" !in equipment) return false
         return listOf("peso corporal", "mochila", "garrafa", "colchonete", "banco", "degrau", "miniband")
             .any { equipment.contains(it) }
     }
 
-    private fun violatesRestriction(exercise: ExerciseSpec, restrictions: List<String>): Boolean {
-        val name = exercise.name.lowercase()
-        if ("Joelhos" in restrictions && listOf("agachamento", "leg press", "extensora", "flexora", "afundo", "avanço", "panturrilha", "burpee", "polichinelo", "bicicleta", "marcha estacionária").any(name::contains)) return true
-        if ("Lombar" in restrictions && listOf("stiff", "terra", "good morning", "remada curvada", "superman", "agachamento", "ponte", "elevação pélvica", "crunch").any(name::contains)) return true
-        if ("Ombros" in restrictions && listOf("supino", "desenvolvimento", "elevação lateral", "flexão", "mergulho", "face pull", "puxada", "remada", "barra fixa", "rosca", "tríceps", "crossover", "crucifixo", "bird dog").any(name::contains)) return true
-        if ("Punhos" in restrictions && listOf("flexão", "supino", "rosca", "tríceps", "remada", "puxada", "barra fixa", "face pull", "bird dog").any(name::contains)) return true
-        if ("Sem impacto" in restrictions && listOf("burpee", "polichinelo").any(name::contains)) return true
-        return false
-    }
+    private fun violatesRestriction(exercise: ExerciseSpec, restrictions: List<String>): Boolean =
+        !PersonalizedWorkoutGenerator.allowedByRestrictions(exercise, restrictions)
 
     val builtInPlans = listOf(
         WorkoutPlan(

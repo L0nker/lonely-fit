@@ -44,7 +44,20 @@ jobs:
           echo "$RUNNER_TEMP/gradle-9.6.0/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/gradle-9.6.0/bin/gradle" --version
 
+      - name: Restore signing key, when configured
+        env:
+          KEYSTORE_BASE64: ${{ secrets.LONELYFIT_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/lonelyfit.jks"
+            echo "LONELYFIT_KEYSTORE=$RUNNER_TEMP/lonelyfit.jks" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Sem LONELYFIT_KEYSTORE_BASE64: o APK usa uma chave temporaria e nao atualiza a instalacao anterior."
+          fi
+
       - name: Build, test and package Android app
+        env:
+          LONELYFIT_KEYSTORE_PASSWORD: ${{ secrets.LONELYFIT_KEYSTORE_PASSWORD }}
         run: |
           gradle --no-daemon --stacktrace clean testDebugUnitTest assembleDebug assembleRelease
 
@@ -56,7 +69,7 @@ jobs:
       - name: Upload APK artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: LonelyFit-Android-1.0.63-APKs
+          name: LonelyFit-Android-1.0.64-APKs
           path: |
             app/build/outputs/apk/**/*.apk
             app/build/outputs/apk/SHA256SUMS.txt
