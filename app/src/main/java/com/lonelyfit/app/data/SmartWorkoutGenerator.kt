@@ -265,8 +265,12 @@ object SmartWorkoutGenerator {
             maxDurationMinutes = profile.maxDurationMinutes.coerceAtLeast(45),
             daysPerWeek = profile.daysPerWeek.coerceIn(2, 6)
         )
-        val sequence = focusSequence(sessionProfile)
         val historyStats = historyStats(history)
+        val chosenSplit = TrainingSplits.resolve(sessionProfile.split, sessionProfile.daysPerWeek)
+        if (chosenSplit != TrainingSplits.AUTO) {
+            return generateChosenSplit(sessionProfile, chosenSplit, cycleId, historyStats)
+        }
+        val sequence = focusSequence(sessionProfile)
         val usedInRoutine = mutableMapOf<Focus, MutableSet<String>>()
         val ageAdjusted = sessionProfile.age < 18 || sessionProfile.age >= 65
         // Time budget is goal-aware: long strength rests deliberately reduce exercise count.
@@ -436,6 +440,168 @@ object SmartWorkoutGenerator {
         }.also { plans ->
             requireRecoverySafe(plans)
             requireWeeklyExposureRules(sessionProfile, plans)
+        }
+    }
+
+    /** A movement pattern of a session: the first candidates are the gym ones, then home ones. */
+    private enum class Slot(val gym: List<String>, val home: List<String>) {
+        SQUAT(listOf("Agachamento livre", "Leg press 45°"), listOf("Agachamento com peso corporal", "Afundo")),
+        HINGE(listOf("Stiff", "Good morning"), listOf("Stiff com mochila", "Ponte de glúteos")),
+        LUNGE(listOf("Leg press 45°", "Afundo", "Avanço alternado"), listOf("Afundo", "Avanço alternado")),
+        QUAD(listOf("Cadeira extensora", "Leg press 45°"), listOf("Avanço alternado", "Afundo")),
+        HAMSTRING(listOf("Mesa flexora", "Stiff"), listOf("Stiff com mochila", "Ponte de glúteos")),
+        GLUTE(listOf("Elevação pélvica", "Abdução de quadril"), listOf("Ponte de glúteos", "Abdução de quadril com miniband")),
+        CALF(listOf("Panturrilha em pé"), listOf("Elevação de panturrilha")),
+        CHEST(listOf("Supino reto", "Supino inclinado"), listOf("Flexão de braço", "Flexão inclinada")),
+        CHEST_UPPER(listOf("Supino inclinado", "Supino reto"), listOf("Flexão inclinada", "Flexão de braço")),
+        FLY(listOf("Crucifixo", "Crossover"), listOf("Crucifixo com garrafas", "Flexão fechada")),
+        PULLDOWN(listOf("Puxada frontal", "Puxada neutra", "Barra fixa"), listOf("Pullover com mochila", "Pullover com garrafa")),
+        ROW(listOf("Remada baixa", "Remada curvada", "Remada unilateral", "Remada articulada com apoio"),
+            listOf("Remada com mochila", "Remada unilateral com mochila", "Remada com mochila apoiada")),
+        REAR(listOf("Face pull", "Crucifixo inverso na polia", "Crucifixo inverso com halteres"),
+            listOf("Crucifixo inverso com garrafas", "Crucifixo inverso com miniband")),
+        PRESS(listOf("Desenvolvimento", "Flexão pike"), listOf("Desenvolvimento com garrafas", "Flexão pike")),
+        LATERAL(listOf("Elevação lateral"), listOf("Elevação lateral com garrafas")),
+        BICEPS(listOf("Rosca direta", "Rosca martelo", "Rosca concentrada"),
+            listOf("Rosca com mochila", "Rosca alternada com garrafas", "Rosca concentrada com mochila")),
+        TRICEPS(listOf("Tríceps pulley", "Tríceps francês", "Tríceps coice", "Tríceps francês em pé"),
+            listOf("Tríceps testa com mochila", "Tríceps coice com garrafas", "Flexão fechada", "Mergulho no banco")),
+        CORE(listOf("Abdominal crunch", "Bird dog", "Superman"), listOf("Abdominal crunch", "Bird dog", "Superman"))
+    }
+
+    private data class Session(val name: String, val slots: List<Slot>)
+
+    private fun sessionsFor(split: String, days: Int, rotation: Int): List<Session> {
+        fun session(name: String, vararg slots: Slot) = Session(name, slots.toList())
+        val push = session("Empurrar · peito, ombros e tríceps",
+            Slot.CHEST, Slot.PRESS, Slot.TRICEPS, Slot.CHEST_UPPER, Slot.LATERAL, Slot.FLY, Slot.TRICEPS)
+        val pull = session("Puxar · costas e bíceps",
+            Slot.PULLDOWN, Slot.ROW, Slot.BICEPS, Slot.REAR, Slot.ROW, Slot.BICEPS, Slot.CORE)
+        val legs = session("Pernas e glúteos",
+            Slot.SQUAT, Slot.HINGE, Slot.QUAD, Slot.HAMSTRING, Slot.CALF, Slot.GLUTE, Slot.CORE)
+        val upper = session("Superiores",
+            Slot.CHEST, Slot.ROW, Slot.PRESS, Slot.PULLDOWN, Slot.BICEPS, Slot.TRICEPS, Slot.LATERAL)
+        val lower = session("Inferiores e abdômen",
+            Slot.SQUAT, Slot.HINGE, Slot.CALF, Slot.CORE, Slot.LUNGE, Slot.HAMSTRING, Slot.GLUTE)
+
+        fun cycle(base: List<Session>): List<Session> {
+            val offset = Math.floorMod(rotation * days, base.size)
+            return List(days) { base[(it + offset) % base.size] }
+        }
+
+        return when (split) {
+            TrainingSplits.FULL_BODY -> cycle(listOf(
+                session("Corpo inteiro A", Slot.SQUAT, Slot.CHEST, Slot.ROW, Slot.PRESS, Slot.HINGE, Slot.BICEPS, Slot.TRICEPS, Slot.CORE),
+                session("Corpo inteiro B", Slot.HINGE, Slot.CHEST_UPPER, Slot.PULLDOWN, Slot.LATERAL, Slot.LUNGE, Slot.TRICEPS, Slot.BICEPS, Slot.CORE),
+                session("Corpo inteiro C", Slot.LUNGE, Slot.CHEST, Slot.ROW, Slot.PRESS, Slot.HAMSTRING, Slot.BICEPS, Slot.TRICEPS, Slot.CORE)
+            ))
+            TrainingSplits.UPPER_LOWER -> cycle(listOf(upper, lower))
+            TrainingSplits.ABC -> cycle(listOf(push, pull, legs))
+            TrainingSplits.HYBRID -> cycle(listOf(push, pull, legs, upper, lower))
+            TrainingSplits.ABCD -> cycle(listOf(
+                session("Peito e tríceps", Slot.CHEST, Slot.CHEST_UPPER, Slot.TRICEPS, Slot.FLY, Slot.TRICEPS),
+                pull.copy(name = "Costas e bíceps"),
+                session("Ombros e abdômen", Slot.PRESS, Slot.LATERAL, Slot.CORE, Slot.REAR, Slot.LATERAL, Slot.CORE),
+                legs
+            ))
+            TrainingSplits.ABCD_ARMS -> cycle(listOf(
+                session("Peito e ombros", Slot.CHEST, Slot.PRESS, Slot.CHEST_UPPER, Slot.LATERAL, Slot.FLY),
+                session("Costas", Slot.PULLDOWN, Slot.ROW, Slot.REAR, Slot.ROW, Slot.PULLDOWN, Slot.CORE),
+                legs,
+                session("Braços e panturrilha", Slot.BICEPS, Slot.TRICEPS, Slot.CALF, Slot.BICEPS, Slot.TRICEPS, Slot.BICEPS, Slot.TRICEPS)
+            ))
+            else -> cycle(listOf(
+                session("Peito", Slot.CHEST, Slot.CHEST_UPPER, Slot.FLY, Slot.CHEST, Slot.FLY),
+                session("Costas", Slot.PULLDOWN, Slot.ROW, Slot.ROW, Slot.PULLDOWN, Slot.ROW),
+                legs,
+                session("Ombros", Slot.PRESS, Slot.LATERAL, Slot.REAR, Slot.LATERAL, Slot.REAR),
+                session("Braços e abdômen", Slot.BICEPS, Slot.TRICEPS, Slot.CORE, Slot.BICEPS, Slot.TRICEPS, Slot.BICEPS, Slot.TRICEPS)
+            ))
+        }
+    }
+
+    /**
+     * Builds the split the user picked. The muscle order is theirs, so the automatic
+     * recovery and weekly-exposure rules do not apply here.
+     */
+    private fun generateChosenSplit(
+        profile: FitnessProfile,
+        split: String,
+        cycleId: Long,
+        stats: HistoryStats
+    ): List<WorkoutPlan> {
+        val bank = WorkoutCatalog.exerciseBank.associateBy { it.name }
+        val ageAdjusted = profile.age < 18 || profile.age >= 65
+        val female = profile.trainingProfile.equals("Feminino", true)
+        val home = profile.trainingPlace != "Academia"
+        val cardio = female || profile.goal in setOf(
+            FitnessGoals.FAT_LOSS, FitnessGoals.DEFINITION, FitnessGoals.CONDITIONING, FitnessGoals.WELLNESS
+        )
+        val variation = profile.rotationWeek + profile.planRevision
+        val limit = if (split == TrainingSplits.FULL_BODY) 8
+            else slotsFor(profile.goal, profile.maxDurationMinutes).coerceAtLeast(5)
+
+        return sessionsFor(split, profile.daysPerWeek, profile.rotationWeek).mapIndexed { dayIndex, session ->
+            val slots = session.slots.toMutableList()
+            if (female && Slot.SQUAT in slots) {
+                slots.remove(Slot.GLUTE)
+                slots.add(1, Slot.GLUTE)
+            }
+            val chosen = mutableListOf<ExerciseSpec>()
+            val used = mutableMapOf<Slot, Int>()
+            slots.forEach { slot ->
+                if (chosen.size >= limit) return@forEach
+                val names = if (home) slot.home else slot.gym
+                // A repeated slot takes the next movement, so one session never repeats an exercise.
+                val turn = used.getOrDefault(slot, 0)
+                used[slot] = turn + 1
+                val start = variation + dayIndex / 3 + turn
+                names.indices.map { names[Math.floorMod(start + it, names.size)] }
+                    .mapNotNull(bank::get)
+                    .firstOrNull { candidate ->
+                        chosen.none { it.name == candidate.name } &&
+                            PersonalizedWorkoutGenerator.allowedByRestrictions(candidate, profile.restrictions)
+                    }?.let { chosen += it }
+            }
+            if (cardio) {
+                bank[if (home) "Marcha estacionária" else "Bicicleta ergométrica"]
+                    ?.takeIf { PersonalizedWorkoutGenerator.allowedByRestrictions(it, profile.restrictions) }
+                    ?.let { chosen += it }
+            }
+            val light = chosen.count { !isAccessory(it) } < 2
+            if (light) {
+                listOf("Abdominal crunch", "Mobilidade torácica", "Mobilidade de quadril")
+                    .mapNotNull(bank::get)
+                    .filter { PersonalizedWorkoutGenerator.allowedByRestrictions(it, profile.restrictions) }
+                    .filter { extra -> chosen.none { it.name == extra.name } }
+                    .forEach { chosen += it }
+            }
+
+            var compounds = 0
+            val configured = chosen.map { exercise ->
+                var base = PersonalizedWorkoutGenerator.configureExercise(exercise, profile, ageAdjusted)
+                if (profile.goal == FitnessGoals.STRENGTH) {
+                    val primary = isCompound(exercise) && !ageAdjusted && profile.experience != "Iniciante" && compounds < 2
+                    if (isCompound(exercise)) compounds++
+                    base = base.copy(reps = if (primary) "3–6" else "6–8")
+                }
+                applyPerformanceGuidance(base, stats.latestPerformanceByExercise[normalize(exercise.name)])
+            }
+            val letter = 'A' + dayIndex
+            WorkoutPlan(
+                id = "personalized-$cycleId-${dayIndex + 1}",
+                name = "$letter · ${session.name}",
+                split = split,
+                goal = profile.goal,
+                level = if (ageAdjusted && profile.experience == "Avançado") "Intermediário · volume adaptado" else profile.experience,
+                durationMinutes = profile.maxDurationMinutes,
+                days = "${profile.daysPerWeek}x por semana",
+                description = if (light) "Sessão leve: suas restrições deixam poucos exercícios disponíveis para este dia."
+                    else "Divisão $split escolhida na ficha.",
+                exercises = fitToDuration(configured, profile, ageAdjusted),
+                isCustom = true,
+                isPersonalized = true
+            )
         }
     }
 

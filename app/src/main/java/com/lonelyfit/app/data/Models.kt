@@ -68,7 +68,9 @@ data class FitnessProfile(
     /** User-selected training emphasis, not a biological or medical classification. */
     val trainingProfile: String = "Masculino",
     /** Rotates split families and exercise combinations across 2- to 6-day routines. */
-    val rotationWeek: Int = 0
+    val rotationWeek: Int = 0,
+    /** Weekly split chosen in the form; see [TrainingSplits]. */
+    val split: String = TrainingSplits.AUTO
 )
 
 /** Removes the older generated "Treino A ·" prefix without changing user-created titles. */

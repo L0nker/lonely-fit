@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lonelyfit.app.data.FitnessGoals
 import com.lonelyfit.app.data.FitnessProfile
+import com.lonelyfit.app.data.TrainingSplits
 import com.lonelyfit.app.data.WorkoutSequence
 
 
@@ -70,15 +71,11 @@ fun OnboardingScreen(
     var duration by remember(initialProfile) { mutableStateOf(maxOf(45, initialProfile?.maxDurationMinutes ?: 45)) }
     var days by remember(initialProfile) { mutableStateOf(initialProfile?.daysPerWeek ?: 3) }
     var preferredRestDay by remember(initialProfile) { mutableStateOf(initialProfile?.preferredRestDay ?: "Domingo") }
+    // Rest days are never filled in by the app: only what the user already chose is shown.
     var fixedRestDays by remember(initialProfile) {
-        mutableStateOf(
-            WorkoutSequence.normalizeRestDays(
-                initialProfile?.daysPerWeek ?: 3,
-                initialProfile?.fixedRestDays.orEmpty(),
-                initialProfile?.preferredRestDay ?: "Domingo"
-            ).toSet()
-        )
+        mutableStateOf(initialProfile?.fixedRestDays.orEmpty().filter { it in WorkoutSequence.weekdays }.toSet())
     }
+    var split by remember(initialProfile) { mutableStateOf(initialProfile?.split ?: TrainingSplits.AUTO) }
     var experience by remember(initialProfile) { mutableStateOf(initialProfile?.experience ?: "Iniciante") }
     var place by remember(initialProfile) { mutableStateOf(initialProfile?.trainingPlace ?: "Academia") }
     var restrictions by remember(initialProfile) { mutableStateOf(initialProfile?.restrictions?.toSet() ?: emptySet()) }
@@ -209,17 +206,19 @@ fun OnboardingScreen(
                         onSelect = { option ->
                             val updatedDays = option.substringBefore(" ").toInt()
                             days = updatedDays
-                            val adjustedRestDays = WorkoutSequence.normalizeRestDays(
-                                updatedDays,
-                                WorkoutSequence.weekdays.filter { it in fixedRestDays },
-                                preferredRestDay
-                            )
-                            fixedRestDays = adjustedRestDays.toSet()
-                            if (preferredRestDay !in adjustedRestDays) {
-                                preferredRestDay = adjustedRestDays.firstOrNull() ?: preferredRestDay
-                            }
+                            split = TrainingSplits.resolve(split, updatedDays)
+                            // Only drop the excess; choosing the days is up to the user.
+                            fixedRestDays = WorkoutSequence.weekdays.filter { it in fixedRestDays }
+                                .take(7 - updatedDays).toSet()
                         }
                     )
+                    Spacer(Modifier.height(18.dp))
+                    Text("COMO DIVIDIR O TREINO?", color = fitPalette().accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.0.sp)
+                    Text("Opções disponíveis para $days dias.", color = fitPalette().muted, fontSize = 12.sp, modifier = Modifier.padding(top = 5.dp, bottom = 9.dp))
+                    TrainingSplits.availableFor(days).forEach { option ->
+                        GoalChoiceCard(title = option.name, description = option.description, selected = split == option.name, onClick = { split = option.name })
+                        Spacer(Modifier.height(7.dp))
+                    }
                     Spacer(Modifier.height(18.dp))
                     Text("ESCOLHA SEUS DIAS FIXOS DE DESCANSO", color = fitPalette().accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.0.sp)
                     val requiredRestDays = 7 - days
@@ -350,7 +349,8 @@ fun OnboardingScreen(
                                         fixedRestDays = WorkoutSequence.weekdays.filter { it in fixedRestDays },
                                         trainingProfile = trainingProfile,
                                         rotationWeek = rotationWeek,
-                                        planCreatedAt = System.currentTimeMillis()
+                                        planCreatedAt = System.currentTimeMillis(),
+                                        split = split
                                     )
                                 )
                             }

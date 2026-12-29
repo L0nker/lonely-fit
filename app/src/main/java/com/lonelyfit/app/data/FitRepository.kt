@@ -193,7 +193,8 @@ class FitRepository(context: Context) {
                 planRevision = item.optInt("planRevision", 0),
                 fixedRestDays = fixedRestDays,
                 trainingProfile = item.optString("trainingProfile", "Masculino").ifBlank { "Masculino" },
-                rotationWeek = item.optInt("rotationWeek", 0).coerceAtLeast(0)
+                rotationWeek = item.optInt("rotationWeek", 0).coerceAtLeast(0),
+                split = item.optString("split", TrainingSplits.AUTO).ifBlank { TrainingSplits.AUTO }
             )
         }.getOrNull()
     }
@@ -214,6 +215,7 @@ class FitRepository(context: Context) {
             put("planRevision", profile.planRevision)
             put("trainingProfile", profile.trainingProfile)
             put("rotationWeek", profile.rotationWeek)
+            put("split", profile.split)
         }
         preferences.edit().putString("fitness_profile", item.toString()).apply()
     }
