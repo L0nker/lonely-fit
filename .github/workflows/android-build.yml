@@ -33,18 +33,19 @@ jobs:
         uses: android-actions/setup-android@v4
 
       - name: Install Android API 37.1 and Build Tools
-        run: |
-          sdkmanager "platforms;android-37.1" "build-tools;36.0.0"
-          yes | sdkmanager --licenses
+        run: sdkmanager "platforms;android-37.1" "build-tools;36.0.0"
 
       - name: Install Gradle 9.6.0
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '9.6.0'
+        shell: bash
+        run: |
+          curl --fail --location --silent --show-error https://services.gradle.org/distributions/gradle-9.6.0-bin.zip --output "$RUNNER_TEMP/gradle-9.6.0-bin.zip"
+          unzip -q "$RUNNER_TEMP/gradle-9.6.0-bin.zip" -d "$RUNNER_TEMP"
+          chmod +x "$RUNNER_TEMP/gradle-9.6.0/bin/gradle"
+          echo "$RUNNER_TEMP/gradle-9.6.0/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/gradle-9.6.0/bin/gradle" --version
 
       - name: Build, test and package Android app
         run: |
-          gradle --version
           gradle --no-daemon --stacktrace clean testDebugUnitTest assembleDebug assembleRelease
 
       - name: Generate APK checksums
