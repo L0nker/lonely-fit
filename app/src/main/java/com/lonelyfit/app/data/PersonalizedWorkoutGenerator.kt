@@ -408,8 +408,8 @@ object PersonalizedWorkoutGenerator {
         val name = exercise.name.lowercase(Locale.forLanguageTag("pt-BR"))
         if ("Joelhos" in restrictions && listOf("agachamento", "leg press", "extensora", "flexora", "afundo", "avanço", "panturrilha", "burpee", "polichinelo", "bicicleta", "marcha estacionária").any(name::contains)) return false
         if ("Lombar" in restrictions && listOf("stiff", "terra", "good morning", "remada curvada", "superman", "agachamento", "ponte", "elevação pélvica", "crunch").any(name::contains)) return false
-        if ("Ombros" in restrictions && listOf("supino", "desenvolvimento", "elevação lateral", "flexão", "mergulho", "face pull", "puxada", "remada", "barra fixa", "rosca", "tríceps", "crossover", "crucifixo", "bird dog").any(name::contains)) return false
-        if ("Punhos" in restrictions && listOf("flexão", "supino", "rosca", "tríceps", "remada", "puxada", "barra fixa", "face pull", "bird dog").any(name::contains)) return false
+        if ("Ombros" in restrictions && listOf("supino", "desenvolvimento", "elevação lateral", "flexão", "mergulho", "face pull", "puxada", "remada", "barra fixa", "rosca", "tríceps", "crossover", "crucifixo", "bird dog", "pullover").any(name::contains)) return false
+        if ("Punhos" in restrictions && listOf("flexão", "supino", "rosca", "tríceps", "remada", "puxada", "barra fixa", "face pull", "bird dog", "mergulho", "desenvolvimento").any(name::contains)) return false
         if ("Sem impacto" in restrictions && listOf("burpee", "polichinelo").any(name::contains)) return false
         return true
     }
@@ -451,7 +451,11 @@ object PersonalizedWorkoutGenerator {
         val beginner = profile.experience == "Iniciante"
         val lowDuration = profile.maxDurationMinutes <= 30
         val baseSets = when (profile.goal) {
-            FitnessGoals.STRENGTH -> 5
+            FitnessGoals.STRENGTH -> when {
+                beginner -> 3
+                profile.experience == "Intermediário" -> 4
+                else -> 5
+            }
             FitnessGoals.HYPERTROPHY -> when {
                 beginner || ageAdjusted -> 2
                 profile.experience == "Intermediário" -> 3
@@ -492,7 +496,7 @@ object PersonalizedWorkoutGenerator {
     }
 
     private fun isolationExercise(exercise: ExerciseSpec): Boolean =
-        listOf("rosca", "tríceps", "elevação lateral", "extensora", "flexora", "panturrilha", "crucifixo", "abdução").any { exercise.name.contains(it, ignoreCase = true) }
+        listOf("rosca", "tríceps", "elevação lateral", "extensora", "flexora", "panturrilha", "crucifixo", "crossover", "abdução").any { exercise.name.contains(it, ignoreCase = true) }
 
     private fun descriptionFor(profile: FitnessProfile, ageAdjusted: Boolean, sessionName: String): String {
         val base = when (profile.goal) {

@@ -204,7 +204,7 @@ object SmartWorkoutGenerator {
         // Female profiles retain the existing lower-body emphasis. The six-day
         // cycle is normalized to two lower-body exposures, never three.
         val base = when (days) {
-            2 -> listOf(if (profile.rotationWeek % 2 == 0) Focus.PULL else Focus.PUSH, Focus.LOWER)
+            2 -> listOf(Focus.PULL_LEGS, Focus.PUSH)
             3 -> listOf(Focus.PULL, Focus.LOWER, Focus.PUSH)
             4 -> when (Math.floorMod(profile.rotationWeek, 3)) {
                 0 -> listOf(Focus.PULL, Focus.LOWER, Focus.PUSH, Focus.LOWER)
@@ -270,27 +270,25 @@ object SmartWorkoutGenerator {
         val usedInRoutine = mutableMapOf<Focus, MutableSet<String>>()
         val ageAdjusted = sessionProfile.age < 18 || sessionProfile.age >= 65
         // Time budget is goal-aware: long strength rests deliberately reduce exercise count.
-        val exerciseSlots = when (sessionProfile.goal) {
-            FitnessGoals.STRENGTH -> when { sessionProfile.maxDurationMinutes <= 45 -> 4; sessionProfile.maxDurationMinutes <= 60 -> 5; else -> 5 }
-            FitnessGoals.CONDITIONING -> when { sessionProfile.maxDurationMinutes <= 45 -> 6; sessionProfile.maxDurationMinutes <= 60 -> 7; else -> 7 }
-            FitnessGoals.WELLNESS -> when { sessionProfile.maxDurationMinutes <= 45 -> 4; sessionProfile.maxDurationMinutes <= 60 -> 5; else -> 6 }
-            else -> when { sessionProfile.maxDurationMinutes <= 45 -> 5; sessionProfile.maxDurationMinutes <= 60 -> 6; else -> 7 }
-        }
-
+        val exerciseSlots = slotsFor(sessionProfile.goal, sessionProfile.maxDurationMinutes)
         return sequence.mapIndexed { dayIndex, focus ->
             val nextFocus = sequence[(dayIndex + 1) % sequence.size]
             val usedForFocus = usedInRoutine.getOrPut(focus) { linkedSetOf() }
             val candidates = candidatesFor(focus, sessionProfile)
             // The smart generator uses only the bundled local catalogue for all exercise data.
             val ordered = candidates
-            val accessoryCore = when (sessionProfile.goal) {
+            val isFemale = sessionProfile.trainingProfile.equals("Feminino", true)
+            val femaleAccessoryDay = isFemale && dayIndex in PersonalizedWorkoutGenerator.accessoryTrainingDays(
+                sessionProfile.daysPerWeek, sessionProfile.trainingProfile
+            )
+            val accessoryCore = femaleAccessoryDay || when (sessionProfile.goal) {
                 FitnessGoals.CONDITIONING -> true
                 FitnessGoals.WELLNESS -> false
                 FitnessGoals.FAT_LOSS -> sessionProfile.daysPerWeek >= 3 && dayIndex in setOf(0, 1, 2, 4)
                 FitnessGoals.HYPERTROPHY -> focus == Focus.LOWER && nextFocus == Focus.PUSH && sequence.size >= 3
                 else -> false
             }
-            val accessoryCardio = sessionProfile.goal in setOf(
+            val accessoryCardio = femaleAccessoryDay || sessionProfile.goal in setOf(
                 FitnessGoals.FAT_LOSS, FitnessGoals.DEFINITION, FitnessGoals.CONDITIONING, FitnessGoals.WELLNESS
             )
 
@@ -336,6 +334,16 @@ object SmartWorkoutGenerator {
                 }
             }
 
+            if (isFemale && (focus == Focus.LOWER || focus == Focus.PULL_LEGS)) {
+                val hipName = if (sessionProfile.trainingPlace == "Academia") "Elevação pélvica" else "Ponte de glúteos"
+                val hip = WorkoutCatalog.exerciseBank.firstOrNull { it.name == hipName }
+                    ?.takeIf { PersonalizedWorkoutGenerator.allowedByRestrictions(it, sessionProfile.restrictions) }
+                if (hip != null && chosen.none { it.name == hip.name }) {
+                    if (chosen.size >= mainCount && chosen.isNotEmpty()) chosen.removeAt(chosen.lastIndex)
+                    chosen.add(0, hip)
+                }
+            }
+
             if (addFirstPullChestIsolation) {
                 val chestIsolationName = if (sessionProfile.trainingPlace == "Academia") "Crossover" else "Crucifixo com garrafas"
                 WorkoutCatalog.exerciseBank.firstOrNull { it.name == chestIsolationName }
@@ -343,7 +351,11 @@ object SmartWorkoutGenerator {
                     ?.let { chosen += it }
             }
 
-            if (accessoryCore && chosen.none { WorkoutMuscleGroups.fatigueUnits(it).contains("CORE") }) {
+            val hasCore = chosen.any {
+                if (femaleAccessoryDay) it.name in setOf("Abdominal crunch", "Bird dog", "Superman")
+                else WorkoutMuscleGroups.fatigueUnits(it).contains("CORE")
+            }
+            if (accessoryCore && !hasCore) {
                 val coreCandidate = listOf("Abdominal crunch", "Bird dog", "Superman")
                     .mapNotNull { name -> WorkoutCatalog.exerciseBank.firstOrNull { it.name == name } }
                     .firstOrNull { PersonalizedWorkoutGenerator.allowedByRestrictions(it, sessionProfile.restrictions) }
@@ -360,12 +372,23 @@ object SmartWorkoutGenerator {
                     ?.let { chosen += it }
             }
 
+            // Restrictions can remove every strength movement of a split. Never deliver an empty
+            // day: fill it with core and mobility that respect the same restrictions.
+            val strengthCount = chosen.count { !isAccessory(it) }
+            if (strengthCount < 2) {
+                listOf("Abdominal crunch", "Mobilidade torácica", "Mobilidade de quadril")
+                    .mapNotNull { name -> WorkoutCatalog.exerciseBank.firstOrNull { it.name == name } }
+                    .filter { PersonalizedWorkoutGenerator.allowedByRestrictions(it, sessionProfile.restrictions) }
+                    .forEach { chosen += it }
+            }
+            val lightSession = strengthCount == 0
+
             var primaryStrengthCompounds = 0
             val configured = chosen.distinctBy { it.name }
                 .map { exercise ->
                     var base = PersonalizedWorkoutGenerator.configureExercise(exercise, sessionProfile, ageAdjusted)
                     if (sessionProfile.goal == FitnessGoals.STRENGTH) {
-                        val primaryCompound = isCompound(exercise) && !ageAdjusted && primaryStrengthCompounds < 2
+                        val primaryCompound = isCompound(exercise) && !ageAdjusted && sessionProfile.experience != "Iniciante" && primaryStrengthCompounds < 2
                         if (isCompound(exercise)) primaryStrengthCompounds++
                         base = base.copy(reps = if (primaryCompound) "3–6" else "6–8")
                     }
@@ -374,7 +397,8 @@ object SmartWorkoutGenerator {
                     }
                     applyPerformanceGuidance(base, historyStats.latestPerformanceByExercise[normalize(exercise.name)])
                 }
-            val displayName = when (focus) {
+            val fitted = fitToDuration(configured, sessionProfile, ageAdjusted)
+            val focusName = when (focus) {
                 Focus.UPPER -> "Membros superiores"
                 Focus.CHEST_BACK -> "Peito e costas"
                 Focus.CHEST_BICEPS -> "Peito e bíceps"
@@ -390,6 +414,7 @@ object SmartWorkoutGenerator {
                 Focus.PUSH -> "Peito, ombros e tríceps"
                 Focus.LOWER -> if (sessionProfile.trainingProfile.equals("Feminino", true)) "Pernas e glúteos" else "Pernas"
             }
+            val displayName = if (lightSession) "Core e mobilidade" else focusName
             val level = if (ageAdjusted && sessionProfile.experience == "Avançado") {
                 "Intermediário · volume adaptado"
             } else sessionProfile.experience
@@ -401,8 +426,10 @@ object SmartWorkoutGenerator {
                 level = level,
                 durationMinutes = sessionProfile.maxDurationMinutes,
                 days = "${sessionProfile.daysPerWeek}x por semana",
-                description = buildDescription(sessionProfile, displayName, ageAdjusted, historyStats),
-                exercises = configured,
+                description = if (lightSession) {
+                    "Sessão leve: nenhum exercício de $focusName é compatível com suas restrições."
+                } else buildDescription(sessionProfile, displayName, ageAdjusted, historyStats),
+                exercises = fitted,
                 isCustom = true,
                 isPersonalized = true
             )
@@ -410,6 +437,82 @@ object SmartWorkoutGenerator {
             requireRecoverySafe(plans)
             requireWeeklyExposureRules(sessionProfile, plans)
         }
+    }
+
+    private const val WARMUP_MINUTES = 5.0
+    private const val SECONDS_PER_SET = 40
+
+    private fun slotsFor(goal: String, minutes: Int): Int {
+        val step = when {
+            minutes <= 45 -> 0
+            minutes <= 60 -> 1
+            minutes <= 75 -> 2
+            else -> 3
+        }
+        return when (goal) {
+            FitnessGoals.STRENGTH -> intArrayOf(4, 5, 6, 7)
+            FitnessGoals.CONDITIONING -> intArrayOf(6, 7, 8, 9)
+            FitnessGoals.WELLNESS -> intArrayOf(4, 5, 7, 8)
+            else -> intArrayOf(5, 6, 8, 9)
+        }[step]
+    }
+
+    private fun isCardio(exercise: ExerciseSpec): Boolean = exercise.reps.endsWith("min")
+
+    private fun isAccessory(exercise: ExerciseSpec): Boolean =
+        exercise.name in setOf("Bicicleta ergométrica", "Marcha estacionária", "Abdominal crunch",
+            "Bird dog", "Superman", "Mobilidade torácica", "Mobilidade de quadril")
+
+    /** Warm-up, work, rest and one minute of setup per exercise. */
+    fun estimatedMinutes(exercises: List<ExerciseSpec>): Double = WARMUP_MINUTES + exercises.sumOf { e ->
+        if (isCardio(e)) e.reps.substringBefore(" ").toDouble()
+        else e.sets * (SECONDS_PER_SET + e.restSeconds) / 60.0 + 1.0
+    }
+
+    /** Adjusts sets and, when needed, exercises so the session fits the time the user informed. */
+    private fun fitToDuration(
+        exercises: List<ExerciseSpec>,
+        profile: FitnessProfile,
+        ageAdjusted: Boolean
+    ): List<ExerciseSpec> {
+        val result = exercises.toMutableList()
+        val limit = profile.maxDurationMinutes.toDouble()
+
+        fun reduceSets(floor: Int) {
+            while (estimatedMinutes(result) > limit) {
+                val index = result.indices.filter { !isCardio(result[it]) && result[it].sets > floor }
+                    .maxByOrNull { result[it].sets * 1000 + it } ?: return
+                result[index] = result[index].copy(sets = result[index].sets - 1)
+            }
+        }
+
+        reduceSets(3)
+        // Drop from the end, never removing a muscle group or the planned cardio.
+        while (estimatedMinutes(result) > limit && result.count { !isAccessory(it) } > 3) {
+            val groups = WorkoutMuscleGroups.primaryLabels(result)
+            val index = result.indices.reversed().firstOrNull { i ->
+                !isCardio(result[i]) && !isAccessory(result[i]) &&
+                    WorkoutMuscleGroups.primaryLabels(result.filterIndexed { j, _ -> j != i }) == groups
+            } ?: break
+            result.removeAt(index)
+        }
+        reduceSets(2)
+
+        if (!ageAdjusted) {
+            val cap = when {
+                profile.experience == "Iniciante" -> 3
+                profile.goal == FitnessGoals.STRENGTH && profile.experience == "Avançado" -> 5
+                else -> 4
+            }
+            while (estimatedMinutes(result) < limit * 0.75) {
+                val index = result.indices.filter { !isAccessory(result[it]) && result[it].sets < cap }
+                    .minByOrNull { result[it].sets * 1000 + it } ?: break
+                val more = result[index].copy(sets = result[index].sets + 1)
+                if (estimatedMinutes(result) + (SECONDS_PER_SET + more.restSeconds) / 60.0 > limit) break
+                result[index] = more
+            }
+        }
+        return result
     }
 
     fun generateAlternativeDay(
@@ -523,7 +626,9 @@ object SmartWorkoutGenerator {
             Focus.ARMS -> listOf("BICEPS", "TRICEPS", "BICEPS", "TRICEPS", "BICEPS", "TRICEPS", "FOREARMS")
             Focus.PULL -> listOf("BACK", "BACK", "BICEPS", "BACK", "BICEPS", "REAR_DELTS", "BACK")
             Focus.PULL_NO_FACE -> listOf("BACK", "BICEPS", "BACK", "BICEPS", "BACK", "BICEPS", "BACK")
-            Focus.PULL_LEGS -> listOf("BACK", "BICEPS", "QUADRICEPS", "HAMSTRINGS", "GLUTES", "CALVES", "BACK")
+            Focus.PULL_LEGS -> if (profile.trainingProfile.equals("Feminino", true)) {
+                listOf("GLUTES", "BACK", "QUADRICEPS", "BICEPS", "HAMSTRINGS", "BACK", "GLUTES")
+            } else listOf("BACK", "BICEPS", "QUADRICEPS", "HAMSTRINGS", "GLUTES", "CALVES", "BACK")
             Focus.CHEST_TRICEPS -> listOf("CHEST", "CHEST", "TRICEPS", "CHEST", "TRICEPS", "CHEST", "TRICEPS")
             Focus.SHOULDERS -> listOf("SHOULDERS", "SHOULDERS", "TRICEPS", "SHOULDERS", "TRICEPS", "SHOULDERS", "TRICEPS")
             Focus.SHOULDERS_REAR -> listOf("REAR_DELTS", "REAR_DELTS", "REAR_DELTS", "REAR_DELTS", "REAR_DELTS", "REAR_DELTS", "REAR_DELTS")

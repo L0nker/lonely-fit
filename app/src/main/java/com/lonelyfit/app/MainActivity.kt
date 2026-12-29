@@ -139,36 +139,6 @@ class MainActivity : ComponentActivity() {
         val storedProfile = repository.loadFitnessProfile()
         val savedProfile = storedProfile?.copy(maxDurationMinutes = maxOf(45, storedProfile.maxDurationMinutes))
         if (savedProfile != null && savedProfile != storedProfile) repository.saveFitnessProfile(savedProfile)
-        if (savedProfile != null && !repository.isCardioCoreMigrationApplied()) {
-            val savedPlans = repository.loadCustomPlans()
-            val migratedPlans = PersonalizedWorkoutGenerator.addMissingWeeklyAccessoriesToSavedPlans(savedPlans, savedProfile)
-            if (migratedPlans != savedPlans) repository.saveCustomPlans(migratedPlans)
-            repository.markCardioCoreMigrationApplied()
-        }
-        if (savedProfile != null && !repository.isMuscleSplitMigrationApplied()) {
-            val savedPlans = repository.loadCustomPlans()
-            val migratedPlans = PersonalizedWorkoutGenerator.migrateUnmodifiedPersonalizedPlansToMuscleSplit(savedPlans, savedProfile)
-            if (migratedPlans != savedPlans) repository.saveCustomPlans(migratedPlans)
-            repository.markMuscleSplitMigrationApplied()
-        }
-        if (savedProfile != null && !repository.isMuscleSplitDisplayNameMigrationApplied()) {
-            val savedPlans = repository.loadCustomPlans()
-            val migratedPlans = PersonalizedWorkoutGenerator.migrateUnmodifiedPersonalizedPlansToMuscleSplit(savedPlans, savedProfile)
-            if (migratedPlans != savedPlans) repository.saveCustomPlans(migratedPlans)
-            repository.markMuscleSplitDisplayNameMigrationApplied()
-        }
-        if (savedProfile != null && !repository.isRecoveryAwareSplitMigrationApplied()) {
-            val savedPlans = repository.loadCustomPlans()
-            val migratedPlans = PersonalizedWorkoutGenerator.migrateUnmodifiedPersonalizedPlansToMuscleSplit(savedPlans, savedProfile)
-            if (migratedPlans != savedPlans) repository.saveCustomPlans(migratedPlans)
-            repository.markRecoveryAwareSplitMigrationApplied()
-        }
-        if (savedProfile != null && !repository.isWeeklyMuscleBalanceMigrationApplied()) {
-            val savedPlans = repository.loadCustomPlans()
-            val migratedPlans = PersonalizedWorkoutGenerator.migrateUnmodifiedPersonalizedPlansToMuscleSplit(savedPlans, savedProfile)
-            if (migratedPlans != savedPlans) repository.saveCustomPlans(migratedPlans)
-            repository.markWeeklyMuscleBalanceMigrationApplied()
-        }
         if (savedProfile != null && !repository.isMinimumWorkoutDurationMigrationApplied()) {
             val savedPlans = repository.loadCustomPlans()
             val orderedPlans = WorkoutSequence.ordered(savedPlans)
