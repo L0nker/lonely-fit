@@ -25,6 +25,27 @@ object TrainingSplits {
 
     fun availableFor(days: Int): List<SplitOption> = all.filter { days in it.days }
 
+    /**
+     * Training days in a row (Sunday and Monday included) whose sessions work the same muscles.
+     * Sessions follow the training days of the week in order.
+     */
+    fun backToBackWarnings(profile: FitnessProfile): List<String> {
+        val week = WorkoutSequence.weekdays
+        val trainingDays = week.filterNot { it in profile.fixedRestDays }
+        if (trainingDays.size != profile.daysPerWeek) return emptyList()
+        val byDay = trainingDays.zip(SmartWorkoutGenerator.generate(profile, 1L)).toMap()
+        return week.indices.mapNotNull { index ->
+            val today = week[index]
+            val tomorrow = week[(index + 1) % week.size]
+            val first = byDay[today]?.exercises ?: return@mapNotNull null
+            val second = byDay[tomorrow]?.exercises ?: return@mapNotNull null
+            if (WorkoutMuscleGroups.recoveryOverlap(first, second).isEmpty()) return@mapNotNull null
+            val shared = WorkoutMuscleGroups.primaryLabels(first)
+                .intersect(WorkoutMuscleGroups.primaryLabels(second).toSet())
+            "$today e $tomorrow: " + if (shared.isEmpty()) "músculos em comum" else shared.joinToString(", ")
+        }
+    }
+
     /** Falls back to the automatic split when the choice does not fit the number of days. */
     fun resolve(split: String, days: Int): String =
         if (availableFor(days).any { it.name == split }) split else AUTO

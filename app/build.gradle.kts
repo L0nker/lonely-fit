@@ -16,8 +16,8 @@ android {
         applicationId = "com.lonelyfit.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 66
-        versionName = "1.0.65"
+        versionCode = 67
+        versionName = "1.0.66"
     }
 
     // A fixed key lets a new APK update the installed app. It comes from the environment

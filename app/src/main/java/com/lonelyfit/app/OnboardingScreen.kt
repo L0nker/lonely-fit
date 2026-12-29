@@ -219,6 +219,25 @@ fun OnboardingScreen(
                         GoalChoiceCard(title = option.name, description = option.description, selected = split == option.name, onClick = { split = option.name })
                         Spacer(Modifier.height(7.dp))
                     }
+                    val warnings = remember(split, days, fixedRestDays, goal, age, duration, experience, place, restrictions, trainingProfile) {
+                        runCatching {
+                            TrainingSplits.backToBackWarnings(
+                                FitnessProfile(
+                                    goal = goal, age = age.toIntOrNull() ?: 30, maxDurationMinutes = duration,
+                                    daysPerWeek = days, experience = experience, trainingPlace = place,
+                                    restrictions = restrictions.toList(), trainingProfile = trainingProfile,
+                                    fixedRestDays = fixedRestDays.toList(), rotationWeek = rotationWeek, split = split
+                                )
+                            )
+                        }.getOrDefault(emptyList())
+                    }
+                    if (warnings.isNotEmpty()) {
+                        InfoNotice(
+                            "Atenção: estes dias seguidos repetem músculos, com pouco tempo de recuperação.\n" +
+                                warnings.joinToString("\n") +
+                                "\nMude os dias de descanso ou a divisão. Você também pode continuar assim."
+                        )
+                    }
                     Spacer(Modifier.height(18.dp))
                     Text("ESCOLHA SEUS DIAS FIXOS DE DESCANSO", color = fitPalette().accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.0.sp)
                     val requiredRestDays = 7 - days

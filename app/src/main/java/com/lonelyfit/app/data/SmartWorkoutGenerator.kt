@@ -388,7 +388,7 @@ object SmartWorkoutGenerator {
             val lightSession = strengthCount == 0
 
             var primaryStrengthCompounds = 0
-            val configured = chosen.distinctBy { it.name }
+            val configured = adaptToExperience(chosen.distinctBy { it.name }, sessionProfile)
                 .map { exercise ->
                     var base = PersonalizedWorkoutGenerator.configureExercise(exercise, sessionProfile, ageAdjusted)
                     if (sessionProfile.goal == FitnessGoals.STRENGTH) {
@@ -401,7 +401,8 @@ object SmartWorkoutGenerator {
                     }
                     applyPerformanceGuidance(base, historyStats.latestPerformanceByExercise[normalize(exercise.name)])
                 }
-            val fitted = fitToDuration(configured, sessionProfile, ageAdjusted)
+            val trimmed = fitToDuration(configured, sessionProfile, ageAdjusted)
+            val fitted = if (lightSession) trimmed else fillTime(trimmed, ordered, sessionProfile, ageAdjusted, historyStats)
             val focusName = when (focus) {
                 Focus.UPPER -> "Membros superiores"
                 Focus.CHEST_BACK -> "Peito e costas"
@@ -578,7 +579,7 @@ object SmartWorkoutGenerator {
             }
 
             var compounds = 0
-            val configured = chosen.map { exercise ->
+            val configured = adaptToExperience(chosen, profile).map { exercise ->
                 var base = PersonalizedWorkoutGenerator.configureExercise(exercise, profile, ageAdjusted)
                 if (profile.goal == FitnessGoals.STRENGTH) {
                     val primary = isCompound(exercise) && !ageAdjusted && profile.experience != "Iniciante" && compounds < 2
@@ -598,11 +599,91 @@ object SmartWorkoutGenerator {
                 days = "${profile.daysPerWeek}x por semana",
                 description = if (light) "Sessão leve: suas restrições deixam poucos exercícios disponíveis para este dia."
                     else "Divisão $split escolhida na ficha.",
-                exercises = fitToDuration(configured, profile, ageAdjusted),
+                exercises = fitToDuration(configured, profile, ageAdjusted).let { trimmed ->
+                    // The other place's movements come last; fillTime keeps only what this place allows.
+                    val pool = (session.slots.flatMap { if (home) it.home else it.gym } +
+                        session.slots.flatMap { if (home) it.gym else it.home }).distinct().mapNotNull(bank::get)
+                    if (light) trimmed else fillTime(trimmed, pool, profile, ageAdjusted, stats)
+                },
                 isCustom = true,
                 isPersonalized = true
             )
         }
+    }
+
+    /** Technically demanding movements and the simpler ones a beginner gets instead. */
+    private val beginnerSwaps = mapOf(
+        "Agachamento livre" to listOf("Leg press 45°", "Cadeira extensora", "Afundo", "Avanço alternado"),
+        "Barra fixa" to listOf("Puxada frontal", "Puxada neutra"),
+        "Remada curvada" to listOf("Remada baixa", "Remada articulada com apoio"),
+        "Good morning" to listOf("Mesa flexora", "Elevação pélvica"),
+        "Levantamento terra" to listOf("Mesa flexora", "Elevação pélvica"),
+        "Stiff" to listOf("Mesa flexora", "Elevação pélvica"),
+        "Flexão pike" to listOf("Desenvolvimento", "Desenvolvimento com garrafas", "Elevação lateral", "Elevação lateral com garrafas")
+    )
+
+    private fun adaptToExperience(chosen: List<ExerciseSpec>, profile: FitnessProfile): List<ExerciseSpec> {
+        if (profile.experience != "Iniciante") return chosen
+        val home = profile.trainingPlace != "Academia"
+        val result = chosen.toMutableList()
+        chosen.forEach { hard ->
+            val options = beginnerSwaps[hard.name] ?: return@forEach
+            val easy = options.mapNotNull { name -> WorkoutCatalog.exerciseBank.firstOrNull { it.name == name } }
+                .filter { fitsPlace(it, home) && PersonalizedWorkoutGenerator.allowedByRestrictions(it, profile.restrictions) }
+                // Never trains a muscle the original movement did not, so recovery is preserved.
+                .firstOrNull { candidate ->
+                    result.none { it.name == candidate.name } &&
+                        WorkoutMuscleGroups.fatigueUnits(hard).containsAll(WorkoutMuscleGroups.fatigueUnits(candidate))
+                } ?: return@forEach
+            result[result.indexOfFirst { it.name == hard.name }] = easy
+        }
+        return result
+    }
+
+    private fun fitsPlace(exercise: ExerciseSpec, home: Boolean): Boolean {
+        if (!home) return true
+        val equipment = exercise.equipment.lowercase(Locale.ROOT)
+        return listOf("peso corporal", "garrafa", "mochila", "miniband", "colchonete", "banco").any(equipment::contains)
+    }
+
+    private fun maxExercises(profile: FitnessProfile, ageAdjusted: Boolean): Int = when {
+        ageAdjusted || profile.experience == "Iniciante" -> 9
+        profile.goal == FitnessGoals.STRENGTH -> 9
+        else -> 12
+    }
+
+    /**
+     * Uses the time the user informed: adds movements for muscles the session already trains
+     * until it gets close to the limit, without ever passing it.
+     */
+    private fun fillTime(
+        session: List<ExerciseSpec>,
+        pool: List<ExerciseSpec>,
+        profile: FitnessProfile,
+        ageAdjusted: Boolean,
+        stats: HistoryStats
+    ): List<ExerciseSpec> {
+        val result = session.toMutableList()
+        val trained = session.filterNot(::isAccessory)
+            .flatMap { WorkoutMuscleGroups.fatigueUnits(it) }.toSet()
+        val limit = profile.maxDurationMinutes.toDouble()
+        val home = profile.trainingPlace != "Academia"
+        for (candidate in pool) {
+            if (result.size >= maxExercises(profile, ageAdjusted) || estimatedMinutes(result) >= limit * 0.9) break
+            if (result.any { it.name == candidate.name } || isAccessory(candidate)) continue
+            if (profile.experience == "Iniciante" && candidate.name in beginnerSwaps) continue
+            if (!fitsPlace(candidate, home)) continue
+            if (!PersonalizedWorkoutGenerator.allowedByRestrictions(candidate, profile.restrictions)) continue
+            val units = WorkoutMuscleGroups.fatigueUnits(candidate)
+            if (units.isEmpty() || !trained.containsAll(units)) continue
+            val extra = PersonalizedWorkoutGenerator.configureExercise(candidate, profile, ageAdjusted)
+                .let { if (profile.goal == FitnessGoals.STRENGTH) it.copy(reps = "6–8") else it }
+                .let { applyPerformanceGuidance(it, stats.latestPerformanceByExercise[normalize(candidate.name)]) }
+            val position = result.indexOfFirst(::isCardio).takeIf { it >= 0 } ?: result.size
+            result.add(position, extra)
+            if (estimatedMinutes(result) > limit) result.removeAt(position)
+        }
+        return result
     }
 
     private const val WARMUP_MINUTES = 5.0
