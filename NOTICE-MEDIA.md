@@ -12,6 +12,8 @@ O pacote utilizado contém 75 pastas de exercícios. Para cada exercício foram 
 
 São 225 arquivos no total, todos com resolução original de 478 × 356 pixels. A correspondência entre cada exercício exibido no aplicativo e sua pasta de origem está definida em `OfficialExerciseMediaCatalog.kt`. Os arquivos dentro de `app/src/main/assets/exercise_media/official/` foram comparados por hash SHA-256 com os arquivos de origem correspondentes.
 
+Na versão 1.0.67, os três arquivos de `supino-inclinado` foram substituídos pelos do arquivo `supino-inclinado-halteres.zip`, também fornecido pelo responsável pelo projeto.
+
 ## Fontes não utilizadas
 
 O aplicativo não consulta nem incorpora catálogos públicos ou privados de exercícios, repositórios externos de GIFs, serviços de vídeo, APIs, CDNs, mirrors ou bibliotecas de mídia alternativas. Também não gera animações substitutas. Não há processo de preparação que faça download de imagens ou vídeos.

@@ -15,7 +15,7 @@ internal object ExerciseOfflineMediaInstaller {
         val root = ExerciseOfflineMediaStore.root(context)
         val version = runCatching {
             context.assets.open("$ASSET_ROOT/pack-version.txt").bufferedReader().use { it.readText().trim() }
-        }.getOrNull()?.takeIf { it == "official-gifs-v1.0.62" } ?: return false
+        }.getOrNull()?.takeIf { it == "official-gifs-v1.0.67" } ?: return false
         val marker = File(root, "official-pack-version.txt")
         if (marker.isFile && marker.readText().trim() == version && ExerciseOfflineMediaStore.isComplete(context)) {
             return true
